@@ -99,6 +99,7 @@ nav:
           - settings: reference/card_publicator/settings.md
       - card_retriever:
           - handlers: reference/card_retriever/handlers.md
+          - acks: reference/card_retriever/acks.md
           - settings: reference/card_retriever/settings.md
       - business_data_exchange:
           - handlers: reference/business_data_exchange/handlers.md

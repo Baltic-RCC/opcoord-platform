@@ -64,8 +64,9 @@ Every worker has a `WorkerSettings` class without a prefix, plus a
 | Variable | Default |
 |---|---|
 | `RMQ_QUEUE_IN` | `opcoord.cards.retrieve.elastic-storage` |
-| `RETRIEVER_CARDS_INDEX` | `dev-opcoord-cards` |
+| `RETRIEVER_CARDS_INDEX` | `opcoord-cards` (card documents; acknowledgements are stored on them, searched as `<index>-*`) |
 | `RETRIEVER_DEBUG` | `false` |
+| `RETRIEVER_REPORTS_INDEX` | `csa-reports` (SAR acknowledgement documents, searched as `csa-reports*`) |
 
 ### Business data exchange (`EXCHANGE_`)
 

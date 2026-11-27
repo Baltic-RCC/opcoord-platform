@@ -21,6 +21,9 @@ class BusinessSettings(BaseSettings):
     cards_index: str = "opcoord-cards"
     debug: bool = False
 
+    # OpFab ACK/UNACK events of SAR cards update the 'sar_ack' documents CSA writes to this index
+    reports_index: str = "csa-reports"
+
 
 @dataclass(frozen=True)
 class RetrieverConfig:
