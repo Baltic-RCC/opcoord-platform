@@ -48,7 +48,7 @@ Every worker has a `WorkerSettings` class without a prefix, plus a
 | Variable | Default |
 |---|---|
 | `RMQ_QUEUE_IN` | `opcoord.cards.publish` |
-| `PUBLICATOR_CARDS_INDEX` | `dev-opcoord-cards` |
+| `PUBLICATOR_CARDS_INDEX` | `opcoord-cards` |
 | `PUBLICATOR_ENABLE_S3_CONTENT_STORAGE` | `true` |
 | `PUBLICATOR_S3_BUCKET_NAME` | `analyses` |
 | `PUBLICATOR_ENRICHMENT_STRICT` | `false` |
@@ -67,6 +67,12 @@ Every worker has a `WorkerSettings` class without a prefix, plus a
 | `RETRIEVER_CARDS_INDEX` | `opcoord-cards` (card documents; acknowledgements are stored on them, searched as `<index>-*`) |
 | `RETRIEVER_DEBUG` | `false` |
 | `RETRIEVER_REPORTS_INDEX` | `csa-reports` (SAR acknowledgement documents, searched as `csa-reports*`) |
+
+!!! note
+    An environment whose cards are in another index, for example
+    `dev-opcoord-cards`, sets `PUBLICATOR_CARDS_INDEX` and
+    `RETRIEVER_CARDS_INDEX` to that name. Otherwise cards go to a new
+    `opcoord-cards-*` index and acknowledgements do not find the existing cards.
 
 ### Business data exchange (`EXCHANGE_`)
 

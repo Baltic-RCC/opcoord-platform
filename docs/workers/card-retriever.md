@@ -85,7 +85,7 @@ The code is in [`card_retriever/acks.py`](../reference/card_retriever/acks.md).
 
 The worker does not create its queue or bindings. Like the `card` binding, the
 binding of `opcoord.cards.retrieve.elastic-storage` to the OpFab exchange `ack`
-(vhost `opfab`) is added in RabbitMQ.
+is added in RabbitMQ.
 
 !!! warning
     Add the `ack` binding only after this retriever version is deployed. An
