@@ -20,9 +20,7 @@ class BusinessSettings(BaseSettings):
 
     cards_index: str = "opcoord-cards"
     debug: bool = False
-
-    # OpFab ACK/UNACK events of SAR cards update the 'sar_ack' documents CSA writes to this index
-    reports_index: str = "csa-reports"
+    auto_ack: bool = False  # fake ack of yesterday's not acknowledged cards, needs the OPFAB_ settings
 
 
 @dataclass(frozen=True)

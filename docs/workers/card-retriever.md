@@ -1,85 +1,59 @@
 # Card retriever
 
-Stores OpFab cards in Elasticsearch so they can be searched and reported on
-outside OpFab.
+Stores OpFab cards in Elasticsearch, with the acknowledgement status of each TSO, so they can be searched and
+reported on outside OpFab.
 
 - **Entry point:** `card_retriever/worker.py`
 - **Input:** RabbitMQ queue `opcoord.cards.retrieve.elastic-storage` (setting `RMQ_QUEUE_IN`),
   bound to the OpFab exchanges `card` and `ack`
-- **Output:** one Elasticsearch document per card in `RETRIEVER_CARDS_INDEX`, with its
-  acknowledgements; SAR acknowledgements per TSO in `RETRIEVER_REPORTS_INDEX`
-- **Talks to:** RabbitMQ, Elasticsearch
+- **Output:** one Elasticsearch document per card in `RETRIEVER_CARDS_INDEX`, with an `acks` status
+- **Talks to:** RabbitMQ, Elasticsearch, and OpFab only when the optional auto-ack is on
 
 ## Processing
 
 [`RootRetrievingHandler.handle`](../reference/card_retriever/handlers.md#card_retriever.handlers.RootRetrievingHandler.handle)
-parses the message body as JSON and routes it by its `type`.
+parses the message body as JSON.
 
-**Card events** (`ADD`, `UPDATE`, `DELETE`, from the `card` exchange) are
-indexed with the card's `cardId` as the document id. A card that is sent
-again therefore overwrites its earlier document instead of creating a
-duplicate.
+- **Card messages** (`ADD`, `UPDATE`, `DELETE`) are indexed with the card's `cardId` as the document id. A card
+  that is sent again therefore overwrites its earlier document instead of creating a duplicate. The document gets
+  an `acks` status in which every TSO is not acknowledged yet.
+- **Acknowledgement messages** (`ACK`, `UNACK`) come when a TSO user presses acknowledge on a card (or cancels
+  it). They only update the `acks` status of that card's document. The "acknowledge all" button in the feed sends
+  one message per card, so every acknowledged card is updated.
 
-**Acknowledgement events** (`ACK`, `UNACK`, from the `ack` exchange) have no
-`card` field, so they are never stored as a card document and cannot replace
-one. OpFab sends them as
-`{"type", "cardId", "cardUid", "entitiesAcks"}`, where `entitiesAcks` holds
-only the entities of that one acknowledgement. The message has no time, so
-all times below are when the retriever handled the event.
-
-[`handle_ack`](../reference/card_retriever/handlers.md#card_retriever.handlers.RootRetrievingHandler.handle_ack)
-stores each event in two places, with the same time. Both are tried even if
-one fails; the failure is then logged and the message rejected.
-
-### On the card document
-
-For a card of any process, the event updates the `acks` block of the card's
-document in `RETRIEVER_CARDS_INDEX` (all monthly indices, so a card
-acknowledged in the next month is found too). Only `acks` changes:
+## Acknowledgement status
 
 ```json
 "acks": {
-  "entities": ["10X1001A1001A55Y"],
-  "pending": ["38X-BALTIC-RSC-H", "10X1001A1001A39W", "10X1001A1001B54W"],
-  "acknowledged_at": { "10X1001A1001A55Y": "2026-11-26T06:36:40+00:00" },
-  "last_event": "ACK",
-  "last_event_at": "2026-11-26T06:36:40+00:00"
+  "acknowledged": ["10X1001A1001A55Y"],
+  "not_acknowledged": ["10X1001A1001A39W", "10X1001A1001B54W"]
 }
 ```
 
-| Field | Meaning |
-|---|---|
-| `entities` | Entities that acknowledged the card |
-| `pending` | Recipients (`card.entityRecipients`) that have not acknowledged |
-| `acknowledged_at.<entity>` | First acknowledgement of that entity; `null` after `UNACK` |
-| `last_event`, `last_event_at` | Latest event and when it was handled |
+Every TSO recipient of the card (`card.entityRecipients`) is in one of the two lists. The card publisher
+(Baltic RCC) is not a TSO, so it is in neither.
 
-Two acknowledgements of one card can be handled at the same time, so the
-update only applies to the version of the document it read, and is retried
-(up to 3 times) when the document changed in between. A later card event of
-the same card (`UPDATE`) replaces the whole document, `acks` included. SAR
-cards are not updated: a rerun publishes a new card.
+- Cards that are not acknowledged by everyone: `acks.not_acknowledged : *`
+- Cards that one TSO has not acknowledged: `acks.not_acknowledged : "10X1001A1001A39W"`
 
-### On the SAR acknowledgement documents
+An `UPDATE` of a card replaces its document and its status. OpFab resets acknowledgements on an update, unless the
+card keeps them (`KEEP_EXISTING_ACKS_AND_READS`).
 
-For SAR cards (process `crosa`) the event also updates the
-`sar_ack` documents that CSA writes to `RETRIEVER_REPORTS_INDEX` (one per TSO,
-`acknowledged: false`) right after it publishes the SAR:
+## Auto-ack of yesterday's cards (optional)
 
-| Field | Set to |
-|---|---|
-| `acknowledged` | `true` on `ACK`, `false` on `UNACK` |
-| `acknowledged_at`, `ack_delay_min` | first acknowledgement time and minutes since `sar_sent_at`; cleared on `UNACK` |
-| `last_ack_event`, `last_ack_event_at` | latest event and when it was processed |
-| `sar_card_id` | OpFab card id |
+A fake acknowledgement, off by default. With `RETRIEVER_AUTO_ACK=true`, a background thread of the retriever runs
+every hour:
 
-The documents are matched by `sar_message_id`: the SAR `message-id` header,
-which the card publicator puts at the end of the card id
-(`crosa.<time horizon>_<run id>_<version>_<message id>`). Only the TSOs named in
-`entitiesAcks` are updated; other entities (such as the RCC) are skipped. The
-retriever never creates these documents.
+1. It finds the cards whose `card.startDate` was yesterday (Vilnius time) and that some TSOs did not acknowledge.
+2. It acknowledges each card in OpFab for those TSOs, as the OpFab user of the `OPFAB_` settings.
+3. It lists those TSOs in `acks.auto_acknowledged`, so fake acks can be told apart from real ones.
+   OpFab then sends the usual `ACK` message, which moves them to `acks.acknowledged`.
 
-The code is in [`card_retriever/acks.py`](../reference/card_retriever/acks.md).
+It needs the `OPFAB_` settings on the retriever and an OpFab user that is a member of the TSO entities (OpFab
+rejects the acknowledgement otherwise).
+
+To remove it, delete `auto_ack_loop` and `auto_ack_yesterday` in `card_retriever/handlers.py`, the `auto_ack`
+setting in `card_retriever/settings.py` and its lines in `card_retriever/worker.py`.
 
 ## RabbitMQ binding
 

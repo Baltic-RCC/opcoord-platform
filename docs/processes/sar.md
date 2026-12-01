@@ -31,7 +31,7 @@ flowchart LR
 | Process / state | `crosa` / `sar` |
 | Recipients | Entities: Baltic RCC, Elering, Litgrid, AST |
 | Response | None (information only) |
-| Acknowledgement | Allowed. Stored on the card document (`acks`) and per TSO in `csa-reports` (`report_type: sar_ack`), see [Card retriever](../workers/card-retriever.md) |
+| Acknowledgement | Allowed. Each TSO's status is stored on the card document (`acks`), see [Card retriever](../workers/card-retriever.md) |
 | Bundle | `opcoordplatform`: `process_bundles/crosa` |
 
 ## Open points

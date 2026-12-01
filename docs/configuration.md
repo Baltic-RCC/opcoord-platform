@@ -64,9 +64,9 @@ Every worker has a `WorkerSettings` class without a prefix, plus a
 | Variable | Default |
 |---|---|
 | `RMQ_QUEUE_IN` | `opcoord.cards.retrieve.elastic-storage` |
-| `RETRIEVER_CARDS_INDEX` | `opcoord-cards` (card documents; acknowledgements are stored on them, searched as `<index>-*`) |
+| `RETRIEVER_CARDS_INDEX` | `opcoord-cards` |
 | `RETRIEVER_DEBUG` | `false` |
-| `RETRIEVER_REPORTS_INDEX` | `csa-reports` (SAR acknowledgement documents, searched as `csa-reports*`) |
+| `RETRIEVER_AUTO_ACK` | `false` (fake ack of yesterday's not acknowledged cards; needs the `OPFAB_` settings) |
 
 !!! note
     An environment whose cards are in another index, for example
