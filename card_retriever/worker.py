@@ -1,4 +1,3 @@
-import threading
 import config
 from integrations import rmq
 from card_retriever.handlers import RootRetrievingHandler
@@ -15,9 +14,11 @@ if getattr(config.init_log_handlers.conf, 'elastic_handler', None):
 logger.info(f"Starting 'card-retriever' worker with assigned id: {conf.worker_id}")
 handlers = [RootRetrievingHandler()]
 
-# Optional fake auto-ack of yesterday's not acknowledged cards (RETRIEVER_AUTO_ACK=true)
-if get_settings().retriever.auto_ack:
-    threading.Thread(target=handlers[0].auto_ack_loop, name="auto-ack", daemon=True).start()
+# Optional automatic acknowledgement of the previous day's cards (RETRIEVER_AUTO_ACK=true)
+business = get_settings().retriever
+if business.auto_ack:
+    from card_retriever.acks import start_auto_ack
+    start_auto_ack(handlers[0].acks, business.auto_ack_timezone, business.auto_ack_interval_minutes)
 
 consumer = rmq.RMQConsumer(
     queue=conf.rmq_queue_in,

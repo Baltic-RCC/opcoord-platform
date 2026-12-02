@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Unit tests for the card retriever acknowledgement status and auto-ack. Elastic and OpFab are mocked, so no
-network or config/.env:
+"""Unit tests for the card retriever acknowledgement tracking (card_retriever/acks.py).
+
+Elasticsearch is an in-memory fake and OpFab a mock, so these run without network or config/.env:
 
     python -m unittest discover -s tests -v
 """
+import copy
 import json
 import os
 import sys
@@ -16,12 +18,15 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-# Required connection settings; nothing connects, Elastic is a mock.
+# Required connection settings; nothing connects.
 for key, value in {"ELASTIC_HOST": "https://elastic.test", "ELASTIC_API_KEY": "test",
                    "RMQ_HOST": "rmq.test", "RMQ_USERNAME": "test", "RMQ_PASSWORD": "test"}.items():
     os.environ.setdefault(key, value)
 
+from elasticsearch import ConflictError  # noqa: E402
 from loguru import logger  # noqa: E402
+
+from card_retriever.acks import AutoAck, CardAcks, ack_status  # noqa: E402
 
 # handlers.py imports its settings as a top-level module (the worker runs from card_retriever/).
 # Other workers have their own top-level 'settings' and 'handlers', so keep theirs untouched.
@@ -36,120 +41,195 @@ finally:
 
 logger.remove()
 
-LT, EE, LV, RCC = "10X1001A1001A55Y", "10X1001A1001A39W", "10X1001A1001B54W", "38X-BALTIC-RSC-H"
-CARD_ID = "crosa.1D_00_3_6f1c2a9e"
-CARD = {"id": CARD_ID, "publisher": RCC, "entityRecipients": [RCC, EE, LT, LV]}
+A, B, C, PUBLISHER = "ENTITY_A", "ENTITY_B", "ENTITY_C", "PUBLISHER"
+CARD_ID = "process.card-1"
+CARD = {"id": CARD_ID, "uid": "uid-1", "publisher": PUBLISHER, "entityRecipients": [PUBLISHER, A, B, C]}
+NOVEMBER, DECEMBER = "cards-202611", "cards-202612"
+T1 = "2026-12-01T08:00:00+00:00"
 
 
-def make_handler(documents=()):
-    with mock.patch.object(retriever_handlers.elastic, "Elastic"):
-        handler = retriever_handlers.RootRetrievingHandler()
-    handler.elastic.get_docs_by_query.return_value = list(documents)
-    return handler
+class FakeElastic:
+    """In-memory Elasticsearch client: documents by (index, id), each with a sequence number."""
+
+    def __init__(self):
+        self.documents = {}
+        self.conflicts = 0  # how many next writes fail, as if another writer changed the document first
+        self.auto_ack_hits = []
+        self.auto_ack_query = None
+
+    def put(self, index, id, source):
+        seq_no = self.documents.get((index, id), (-1, None))[0] + 1
+        self.documents[(index, id)] = (seq_no, copy.deepcopy(source))
+
+    def acks(self, index=DECEMBER):
+        return self.documents[(index, CARD_ID)][1]["acks"]
+
+    def search(self, index, query, **kwargs):
+        if "ids" not in query:  # AutoAck search
+            self.auto_ack_query = query
+            return {"hits": {"hits": self.auto_ack_hits}}
+        return {"hits": {"hits": [{"_index": i, "_id": d} for (i, d) in self.documents if d in query["ids"]["values"]]}}
+
+    def get(self, index, id):
+        seq_no, source = self.documents[(index, id)]
+        return {"_index": index, "_id": id, "_source": copy.deepcopy(source), "_seq_no": seq_no, "_primary_term": 1}
+
+    def index(self, index, id, document, if_seq_no, if_primary_term):
+        if self.conflicts:
+            self.conflicts -= 1
+            self.put(index, id, self.documents[(index, id)][1])
+            raise ConflictError("version_conflict_engine_exception", meta=mock.Mock(status=409), body={})
+        assert if_seq_no == self.documents[(index, id)][0], "write must be conditional on the version read"
+        self.put(index, id, document)
 
 
-def document(acks=None, card=CARD):
-    source = {"cardId": CARD_ID, "card": card}
+def stored(acks=None, card=CARD, index=DECEMBER):
+    """Fake Elasticsearch with one card document."""
+    client = FakeElastic()
+    source = {"type": "ADD", "cardId": CARD_ID, "card": card}
     if acks is not None:
         source["acks"] = acks
-    return {"_index": "dev-opcoord-cards-202612", "_id": CARD_ID, "_source": source}
+    client.put(index, CARD_ID, source)
+    return client
 
 
-def ack(entities, event_type="ACK"):
-    return json.dumps({"type": event_type, "cardId": CARD_ID, "cardUid": "uid-1", "entitiesAcks": entities})
+def ack_event(entities, event_type="ACK"):
+    return {"type": event_type, "cardId": CARD_ID, "cardUid": "uid-1", "entitiesAcks": entities}
 
 
-def status(acknowledged, not_acknowledged):
-    return {"acknowledged": acknowledged, "not_acknowledged": not_acknowledged}
+class TestAckStatus(unittest.TestCase):
+
+    def test_every_recipient_but_the_publisher_is_expected(self):
+        self.assertEqual(ack_status(CARD, {}), {"acknowledged": [], "not_acknowledged": [A, B, C],
+                                                "acknowledged_at": {}, "auto_acknowledged": []})
+
+    def test_publisher_acknowledgement_is_not_counted(self):
+        status = ack_status(CARD, {A: T1, PUBLISHER: T1})
+        self.assertEqual((status["acknowledged"], status["acknowledged_at"]), ([A], {A: T1}))
+
+
+class TestAcknowledgementEvents(unittest.TestCase):
+
+    def test_ack_is_stored_with_its_time(self):
+        client = stored(ack_status(CARD, {}))
+        self.assertEqual(CardAcks(client, "cards").on_ack(ack_event([A])), 1)
+        acks = client.acks()
+        self.assertEqual((acks["acknowledged"], acks["not_acknowledged"]), ([A], [B, C]))
+        self.assertIsNotNone(acks["acknowledged_at"][A])
+
+    def test_repeated_ack_keeps_the_first_time(self):
+        client = stored(ack_status(CARD, {A: T1}))
+        CardAcks(client, "cards").on_ack(ack_event([A]))
+        self.assertEqual(client.acks(), ack_status(CARD, {A: T1}))
+
+    def test_unack(self):
+        client = stored(ack_status(CARD, {A: T1, B: T1}, [B]))
+        CardAcks(client, "cards").on_ack(ack_event([B], "UNACK"))
+        self.assertEqual(client.acks(), ack_status(CARD, {A: T1}))
+
+    def test_card_stored_before_tracking_starts_from_its_acks(self):
+        client = stored(card={**CARD, "entitiesAcks": [A]})
+        CardAcks(client, "cards").on_ack(ack_event([B]))
+        self.assertEqual((client.acks()["acknowledged"], client.acks()["acknowledged_at"][A]), ([A, B], None))
+
+    def test_card_in_two_monthly_indices(self):
+        client = stored(ack_status(CARD, {}), index=NOVEMBER)
+        client.put(DECEMBER, CARD_ID, {"cardId": CARD_ID, "card": CARD, "acks": ack_status(CARD, {})})
+        self.assertEqual(CardAcks(client, "cards").on_ack(ack_event([A])), 2)
+        self.assertEqual(client.acks(NOVEMBER)["acknowledged"], [A])
+        self.assertEqual(client.acks(DECEMBER)["acknowledged"], [A])
+
+    def test_card_not_found(self):
+        self.assertEqual(CardAcks(FakeElastic(), "cards").on_ack(ack_event([A])), 0)
+
+    def test_document_changed_meanwhile_is_read_again(self):
+        client = stored(ack_status(CARD, {}))
+        client.conflicts = 1
+        CardAcks(client, "cards").on_ack(ack_event([A]))
+        self.assertEqual(client.acks()["acknowledged"], [A])
+
+    def test_conflict_on_every_attempt_is_raised(self):
+        client = stored(ack_status(CARD, {}))
+        client.conflicts = 3
+        with self.assertRaises(ConflictError):
+            CardAcks(client, "cards").on_ack(ack_event([A]))
 
 
 class TestCardEvents(unittest.TestCase):
 
-    def stored(self, card):
-        handler = make_handler()
-        handler.handle(json.dumps({"type": "ADD", "cardId": CARD_ID, "card": card}), None)
-        return handler.elastic.send_to_elastic.call_args.kwargs["json_message"]
+    def test_new_card(self):
+        card_json = CardAcks(FakeElastic(), "cards").on_card({"type": "ADD", "cardId": CARD_ID, "card": CARD})
+        self.assertEqual(card_json["acks"], ack_status(CARD, {}))
 
-    def test_new_card_is_not_acknowledged_by_any_tso(self):
-        self.assertEqual(self.stored(CARD)["acks"], status([], [EE, LT, LV]))
+    def test_update_keeps_only_the_acks_the_card_keeps_with_their_times(self):
+        client = stored(ack_status(CARD, {A: T1, B: T1}))
+        updated = {**CARD, "entitiesAcks": [A]}  # OpFab reset the others
+        card_json = CardAcks(client, "cards").on_card({"type": "UPDATE", "cardId": CARD_ID, "card": updated})
+        self.assertEqual(card_json["acks"], ack_status(CARD, {A: T1}))
 
-    def test_card_that_comes_with_acknowledgements(self):
-        self.assertEqual(self.stored({**CARD, "entitiesAcks": [LT, RCC]})["acks"], status([LT], [EE, LV]))
+    def test_deleted_card_keeps_its_last_status(self):
+        client = stored(ack_status(CARD, {A: T1, B: T1}))
+        card_json = CardAcks(client, "cards").on_card({"type": "DELETE", "cardId": CARD_ID, "card": CARD})
+        self.assertEqual(card_json["acks"], ack_status(CARD, {A: T1, B: T1}))
 
 
-class TestAckEvents(unittest.TestCase):
+class TestRetrieverRouting(unittest.TestCase):
 
-    def new_status(self, message, documents):
-        handler = make_handler(documents)
-        handler.handle(message, None)
-        handler.elastic.send_to_elastic.assert_not_called()  # an ack never replaces the card document
-        return handler.elastic.client.update
+    def handler(self, client):
+        with mock.patch.object(retriever_handlers.elastic, "Elastic"):
+            handler = retriever_handlers.RootRetrievingHandler()
+        handler.acks = CardAcks(client, "cards")
+        return handler
 
-    def test_tso_ack(self):
-        update = self.new_status(ack([LT]), [document(status([], [EE, LT, LV]))])
-        update.assert_called_once_with(index="dev-opcoord-cards-202612", id=CARD_ID,
-                                       doc={"acks": status([LT], [EE, LV])}, retry_on_conflict=3)
+    def test_card_event_is_stored_with_its_status(self):
+        handler = self.handler(FakeElastic())
+        handler.handle(json.dumps({"type": "ADD", "cardId": CARD_ID, "card": CARD}), None)
+        stored_json = handler.elastic.send_to_elastic.call_args.kwargs["json_message"]
+        self.assertEqual(stored_json["acks"]["not_acknowledged"], [A, B, C])
 
-    def test_second_tso_ack_keeps_the_first(self):
-        update = self.new_status(ack([EE]), [document(status([LT], [EE, LV]))])
-        self.assertEqual(update.call_args.kwargs["doc"]["acks"], status([EE, LT], [LV]))
-
-    def test_unack(self):
-        update = self.new_status(ack([LT], "UNACK"), [document(status([EE, LT], [LV]))])
-        self.assertEqual(update.call_args.kwargs["doc"]["acks"], status([EE], [LT, LV]))
-
-    def test_publisher_ack_does_not_change_tso_status(self):
-        update = self.new_status(ack([RCC]), [document(status([], [EE, LT, LV]))])
-        self.assertEqual(update.call_args.kwargs["doc"]["acks"], status([], [EE, LT, LV]))
-
-    def test_card_stored_without_acks(self):
-        update = self.new_status(ack([LT]), [document(card={**CARD, "entitiesAcks": [EE]})])
-        self.assertEqual(update.call_args.kwargs["doc"]["acks"], status([EE, LT], [LV]))
-
-    def test_card_not_in_elastic(self):
-        update = self.new_status(ack([LT]), [])
-        update.assert_not_called()
-
-    def test_card_is_searched_in_all_monthly_indices(self):
-        handler = make_handler()
-        handler.handle(ack([LT]), None)
-        handler.elastic.get_docs_by_query.assert_called_once_with(
-            index=f"{retriever_handlers.conf.retriever.cards_index}-*",
-            query={"ids": {"values": [CARD_ID]}}, return_df=False)
+    def test_ack_event_only_updates_the_status(self):
+        client = stored(ack_status(CARD, {}))
+        handler = self.handler(client)
+        handler.handle(json.dumps(ack_event([A])), None)
+        handler.elastic.send_to_elastic.assert_not_called()
+        self.assertEqual(client.acks()["acknowledged"], [A])
 
 
 class TestAutoAck(unittest.TestCase):
 
     NOW = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
 
-    def run_auto_ack(self, documents, opfab_error=None):
-        handler = make_handler(documents)
-        opfab = mock.Mock(base_url="https://opfab.test")
-        opfab.request.side_effect = opfab_error
-        handler.auto_ack_yesterday(opfab, now=self.NOW)
-        return handler, opfab
+    def setUp(self):
+        self.client = stored(ack_status(CARD, {A: T1}))
+        self.client.auto_ack_hits = [{"_id": CARD_ID, "_source": {"card": {"uid": "uid-1"},
+                                                                   "acks": {"not_acknowledged": [B, C]}}}]
+        self.opfab = mock.Mock(base_url="https://opfab.test")
+        self.auto_ack = AutoAck(CardAcks(self.client, "cards"), self.opfab, "Europe/Paris")
 
-    def test_looks_for_yesterdays_not_acknowledged_cards_in_vilnius_time(self):
-        handler, _ = self.run_auto_ack([])
-        query = handler.elastic.get_docs_by_query.call_args.kwargs["query"]["bool"]
-        self.assertEqual(query["filter"][0]["range"]["card.startDate"], {
-            "gte": int(datetime(2026, 11, 29, 22, 0, tzinfo=timezone.utc).timestamp() * 1000),  # 30 Nov 00:00 Vilnius
-            "lt": int(datetime(2026, 11, 30, 22, 0, tzinfo=timezone.utc).timestamp() * 1000)})
-        self.assertEqual(query["filter"][1], {"exists": {"field": "acks.not_acknowledged"}})
+    def test_looks_for_the_previous_days_cards_in_the_time_zone(self):
+        self.auto_ack.run_once(now=self.NOW)
+        window = self.client.auto_ack_query["bool"]["filter"][0]["range"]["card.startDate"]
+        self.assertEqual(window, {  # 30 Nov 00:00 to 1 Dec 00:00 in Paris (UTC+1)
+            "gte": int(datetime(2026, 11, 29, 23, 0, tzinfo=timezone.utc).timestamp() * 1000),
+            "lt": int(datetime(2026, 11, 30, 23, 0, tzinfo=timezone.utc).timestamp() * 1000)})
 
-    def test_acks_in_opfab_for_the_tsos_that_did_not_and_marks_them(self):
-        card = {**CARD, "uid": "uid-1"}
-        handler, opfab = self.run_auto_ack([document(status([LT], [EE, LV]), card=card)])
-        opfab.request.assert_called_once_with(
-            "POST", "https://opfab.test/cardspub/cards/userAcknowledgement/uid-1", json=[EE, LV])
-        handler.elastic.client.update.assert_called_once_with(
-            index="dev-opcoord-cards-202612", id=CARD_ID, doc={"acks": {"auto_acknowledged": [EE, LV]}},
-            retry_on_conflict=3)
+    def test_acknowledges_in_opfab_and_marks_the_entities(self):
+        self.assertEqual(self.auto_ack.run_once(now=self.NOW), 1)
+        self.opfab.request.assert_called_once_with(
+            "POST", "https://opfab.test/cardspub/cards/userAcknowledgement/uid-1", json=[B, C])
+        acks = self.client.acks()
+        self.assertEqual((acks["acknowledged"], acks["auto_acknowledged"]), ([A, B, C], [B, C]))
 
     def test_opfab_failure_is_not_marked(self):
-        card = {**CARD, "uid": "uid-1"}
-        handler, _ = self.run_auto_ack([document(status([], [EE, LT, LV]), card=card)], RuntimeError("403"))
-        handler.elastic.client.update.assert_not_called()
+        self.opfab.request.side_effect = RuntimeError("403")
+        self.assertEqual(self.auto_ack.run_once(now=self.NOW), 0)
+        self.assertEqual(self.client.acks(), ack_status(CARD, {A: T1}))
+
+    def test_opfab_ack_event_after_the_mark_changes_nothing(self):
+        self.auto_ack.run_once(now=self.NOW)
+        before = copy.deepcopy(self.client.acks())
+        CardAcks(self.client, "cards").on_ack(ack_event([B, C]))
+        self.assertEqual(self.client.acks(), before)
 
 
 if __name__ == "__main__":

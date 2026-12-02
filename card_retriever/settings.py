@@ -20,7 +20,11 @@ class BusinessSettings(BaseSettings):
 
     cards_index: str = "opcoord-cards"
     debug: bool = False
-    auto_ack: bool = False  # fake ack of yesterday's not acknowledged cards, needs the OPFAB_ settings
+    # Optional automatic acknowledgement of the previous day's cards (card_retriever/acks.py, AutoAck).
+    # Needs the OPFAB_ connection settings.
+    auto_ack: bool = False
+    auto_ack_timezone: str = "UTC"
+    auto_ack_interval_minutes: int = 60
 
 
 @dataclass(frozen=True)
