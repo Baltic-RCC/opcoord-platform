@@ -173,6 +173,32 @@ class TestCardEvents(unittest.TestCase):
         self.assertEqual(card_json["acks"], ack_status(CARD, {A: T1, B: T1}))
 
 
+class TestTrackedCards(unittest.TestCase):
+    """Response cards and cards of untracked processes get no status and keep none."""
+
+    RESPONSE = {**CARD, "parentCardId": "process.parent-1"}
+
+    def test_response_card_gets_no_status(self):
+        card_json = CardAcks(FakeElastic(), "cards").on_card({"type": "ADD", "cardId": CARD_ID, "card": self.RESPONSE})
+        self.assertNotIn("acks", card_json)
+
+    def test_only_the_listed_processes_get_a_status(self):
+        card_acks = CardAcks(FakeElastic(), "cards", ["process_a"])
+        tracked = card_acks.on_card({"type": "ADD", "cardId": CARD_ID, "card": {**CARD, "process": "process_a"}})
+        other = card_acks.on_card({"type": "ADD", "cardId": CARD_ID, "card": {**CARD, "process": "process_b"}})
+        self.assertEqual((tracked["acks"], "acks" in other), (ack_status(CARD, {}), False))
+
+    def test_ack_of_a_response_card_is_not_stored(self):
+        client = stored(card=self.RESPONSE)
+        self.assertEqual(CardAcks(client, "cards").on_ack(ack_event([A])), 0)
+        self.assertNotIn("acks", client.documents[(DECEMBER, CARD_ID)][1])
+
+    def test_ack_of_an_untracked_process_is_not_stored(self):
+        client = stored(card={**CARD, "process": "process_b"})
+        self.assertEqual(CardAcks(client, "cards", ["process_a"]).on_ack(ack_event([A])), 0)
+        self.assertNotIn("acks", client.documents[(DECEMBER, CARD_ID)][1])
+
+
 class TestRetrieverRouting(unittest.TestCase):
 
     def handler(self, client):
@@ -224,6 +250,12 @@ class TestAutoAck(unittest.TestCase):
         self.opfab.request.side_effect = RuntimeError("403")
         self.assertEqual(self.auto_ack.run_once(now=self.NOW), 0)
         self.assertEqual(self.client.acks(), ack_status(CARD, {A: T1}))
+
+    def test_untracked_cards_are_not_acknowledged(self):
+        self.client.auto_ack_hits[0]["_source"]["card"]["process"] = "process_b"  # status stored before filtering
+        auto_ack = AutoAck(CardAcks(self.client, "cards", ["process_a"]), self.opfab)
+        self.assertEqual(auto_ack.run_once(now=self.NOW), 0)
+        self.opfab.request.assert_not_called()
 
     def test_opfab_ack_event_after_the_mark_changes_nothing(self):
         self.auto_ack.run_once(now=self.NOW)

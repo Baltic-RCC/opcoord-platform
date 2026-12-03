@@ -17,7 +17,7 @@ class RootRetrievingHandler:
         # Services initialization
         try:
             self.elastic = elastic.Elastic()
-            self.acks = CardAcks(self.elastic.client, conf.retriever.cards_index)
+            self.acks = CardAcks(self.elastic.client, conf.retriever.cards_index, conf.retriever.ack_processes)
         except Exception as e:
             logger.error(f"Failed to initialize Elasticsearch service: {e}")
 

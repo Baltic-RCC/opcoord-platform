@@ -35,7 +35,18 @@ flowchart LR
 | Created by | Card publicator | RCC operator (user card) |
 | Recipients | Publisher entity and target TSO | Target TSO |
 | Response state | `submitted` | `submitted` |
+| Acknowledgement | Not allowed (`acknowledgmentAllowed: "Never"`). The decision is a response card, not an acknowledgement | same |
 | Bundle | `opcoordplatform`: `process_bundles/coordination` | same |
+
+## Storage
+
+The card retriever stores each decision as its own document: id `ra_coordination.<proposal processInstanceId>_<TSO
+entity>`, state `submitted`, `card.parentCardId` = the proposal's card id. "Submit decision" adds it, "Modify
+decision" sends nothing, and submitting again overwrites it (`UPDATE`). The proposal document does not change.
+
+Set `RETRIEVER_ACK_PROCESSES='["crosa"]'`, so RAS proposals get no acknowledgement status (`acks`): they cannot
+be acknowledged, so they would always look not acknowledged, and the auto-acknowledgement would acknowledge them.
+Response cards never get one.
 
 ## Open points
 

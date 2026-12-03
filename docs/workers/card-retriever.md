@@ -40,6 +40,17 @@ parses the message body as JSON. The acknowledgement logic is in
 | `acknowledged_at` | First acknowledgement time per entity (when the retriever handled it; the event has no time). `null` when unknown |
 | `auto_acknowledged` | Entities acknowledged by the auto-acknowledgement, not by a user |
 
+Which cards get a status:
+
+- **Response cards never do.** A response to a card (a child card, with `card.parentCardId`) is an answer, not
+  something to acknowledge. It is stored as its own document, without `acks`.
+- **Only the tracked processes do.** `RETRIEVER_ACK_PROCESSES` lists them, for example `'["process_a"]'`. Empty (the
+  default) means all processes. Leave out the processes whose cards cannot be acknowledged
+  (`acknowledgmentAllowed: "Never"` in their bundle), otherwise their cards always look not acknowledged.
+
+An untracked card has no `acks` block, its acknowledgement events are ignored, and the auto-acknowledgement never
+touches it.
+
 Examples in Kibana:
 
 - Cards not acknowledged by every entity: `acks.not_acknowledged : *`
@@ -64,8 +75,8 @@ Examples in Kibana:
 Off by default. With `RETRIEVER_AUTO_ACK=true`, a background thread of the retriever runs every
 `RETRIEVER_AUTO_ACK_INTERVAL_MINUTES` (default 60):
 
-1. It finds the cards whose `card.startDate` was the previous day, in `RETRIEVER_AUTO_ACK_TIMEZONE` (default `UTC`),
-   and that some entities did not acknowledge.
+1. It finds the tracked cards whose `card.startDate` was the previous day, in `RETRIEVER_AUTO_ACK_TIMEZONE` (default
+   `UTC`), and that some entities did not acknowledge.
 2. It acknowledges each card in OpFab for those entities, as the OpFab user of the `OPFAB_` settings.
 3. It lists those entities in `acks.auto_acknowledged`. OpFab then sends the usual `ACK` event, which changes
    nothing more.

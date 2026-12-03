@@ -6,7 +6,8 @@ exchange 'ack'. An acknowledgement event holds only the entities of that one ack
 
     {"type": "ACK" | "UNACK", "cardId": "...", "cardUid": "...", "entitiesAcks": ["ENTITY_A"]}
 
-CardAcks keeps the whole status on the card document. The entities expected to acknowledge are the card's entity
+CardAcks keeps the whole status on the card document. Response cards (child cards, which answer a card) are not
+tracked, and the tracked processes can be limited. The entities expected to acknowledge are the card's entity
 recipients, except its publisher:
 
     "acks": {
@@ -47,12 +48,21 @@ class CardAcks:
     Card documents are in monthly indices '<index>-YYYYMM'. Every change is a read and a conditional write, so
     several writers (retriever replicas, AutoAck) never overwrite each other, and repeating a change (a message
     delivered twice) changes nothing.
+
+    Only the cards of the given processes are tracked (all processes when none are given), and never response
+    cards. Untracked cards get no 'acks' block, so AutoAck never acknowledges them.
     """
 
-    def __init__(self, client, index: str, max_attempts: int = 3):
+    def __init__(self, client, index: str, processes=(), max_attempts: int = 3):
         self.client = client
         self.index = index
+        self.processes = set(processes or ())
         self.max_attempts = max_attempts
+
+    def tracks(self, card) -> bool:
+        """Whether the acknowledgements of the card are tracked: not a response card, and of a tracked process."""
+        return (isinstance(card, dict) and not card.get("parentCardId")
+                and (not self.processes or card.get("process") in self.processes))
 
     def on_card(self, card_json: dict) -> dict:
         """
@@ -61,7 +71,7 @@ class CardAcks:
         its last status.
         """
         card = card_json.get("card")
-        if not isinstance(card, dict):
+        if not self.tracks(card):
             return card_json
 
         indices = self._indices(card_json.get("cardId"))
@@ -79,26 +89,35 @@ class CardAcks:
         return self.acknowledge(event.get("cardId"), event.get("entitiesAcks") or [], event.get("type") == "ACK")
 
     def acknowledge(self, card_id: str, entities: list, acknowledged: bool = True, auto: bool = False) -> int:
-        """Acknowledges the card for the entities (or cancels it), on every document of the card."""
+        """
+        Acknowledges the card for the entities (or cancels it), on every document of the card. Returns the number
+        of documents updated.
+        """
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         indices = self._indices(card_id)
         if not indices:
             logger.warning(f"Card {card_id} not found in {self.index}-*, acknowledgement not stored")
 
+        updated = 0
         for index in indices:
             for attempt in range(1, self.max_attempts + 1):
                 document = self.client.get(index=index, id=card_id)  # real time, unlike search
                 source = document["_source"]
+                if not self.tracks(source.get("card")):
+                    logger.info(f"Card {card_id} is not tracked (response card or other process), "
+                                f"acknowledgement not stored")
+                    break
                 source["acks"] = self._changed(source, entities, acknowledged, auto, now)
                 try:
                     self.client.index(index=index, id=card_id, document=source,
                                       if_seq_no=document["_seq_no"], if_primary_term=document["_primary_term"])
+                    updated += 1
                     break
                 except ConflictError:
                     if attempt == self.max_attempts:
                         raise
                     logger.info(f"Card {card_id} changed while updating its acknowledgements, reading it again")
-        return len(indices)
+        return updated
 
     def _indices(self, card_id: str | None) -> list:
         """Indices with a document of the card, newest first (a card updated in a later month is in two)."""
@@ -147,8 +166,11 @@ class AutoAck:
         query = {"bool": {"filter": [{"range": {"card.startDate": {"gte": start, "lt": end}}},
                                      {"exists": {"field": "acks.not_acknowledged"}}]}}
         hits = self.card_acks.client.search(index=f"{self.card_acks.index}-*", query=query, size=1000,
-                                            source=["card.uid", "acks.not_acknowledged"],
+                                            source=["card.uid", "card.process", "card.parentCardId",
+                                                    "acks.not_acknowledged"],
                                             ignore_unavailable=True, allow_no_indices=True)["hits"]["hits"]
+        # Documents stored while the tracked processes were different can still have an 'acks' block
+        hits = [hit for hit in hits if self.card_acks.tracks(hit["_source"].get("card"))]
         done = 0
         for hit in hits:
             entities = hit["_source"]["acks"]["not_acknowledged"]

@@ -20,6 +20,8 @@ class BusinessSettings(BaseSettings):
 
     cards_index: str = "opcoord-cards"
     debug: bool = False
+    # Processes whose card acknowledgements are tracked, as JSON, e.g. '["process_a"]'. Empty: all processes.
+    ack_processes: list[str] = []
     # Optional automatic acknowledgement of the previous day's cards (card_retriever/acks.py, AutoAck).
     # Needs the OPFAB_ connection settings.
     auto_ack: bool = False

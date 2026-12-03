@@ -66,6 +66,7 @@ Every worker has a `WorkerSettings` class without a prefix, plus a
 | `RMQ_QUEUE_IN` | `opcoord.cards.retrieve.elastic-storage` |
 | `RETRIEVER_CARDS_INDEX` | `opcoord-cards` |
 | `RETRIEVER_DEBUG` | `false` |
+| `RETRIEVER_ACK_PROCESSES` | `[]` (processes whose acknowledgements are tracked, as JSON, for example `'["process_a", "process_b"]'`; empty: all processes) |
 | `RETRIEVER_AUTO_ACK` | `false` (acknowledge the previous day's cards automatically; needs the `OPFAB_` settings) |
 | `RETRIEVER_AUTO_ACK_TIMEZONE` | `UTC` (time zone of the "previous day") |
 | `RETRIEVER_AUTO_ACK_INTERVAL_MINUTES` | `60` |
