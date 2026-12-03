@@ -128,7 +128,8 @@ class BusinessDataExchangeHandler:
         docs = [hit.get("_source", {}) for hit in hits if isinstance(hit, dict)]
         logger.info(f"Retrieved {len(docs)} documents from {index}")
 
-        # Profiles run 22:00-22:00 UTC, so the overlap query also returns the
+        # Profiles run from local midnight to local midnight (23:00-23:00 UTC in
+        # winter, 22:00-22:00 UTC in summer), so the overlap query also returns the
         # neighbouring business day. Keep only the requested one, otherwise the
         # latest version filter below could pick the wrong day.
         target_day = self.business_day_of(period_start, period_end)
@@ -216,9 +217,10 @@ class BusinessDataExchangeHandler:
     def business_day_of(start: datetime, end: datetime) -> date:
         """Business day a profile covers.
 
-        Profiles are day aligned on local midnight (startDate 22:00 UTC in CET
-        winter time), so the date of startDate is the previous day. The midpoint
-        of the validity window lands inside the business day whatever the offset.
+        Profiles are day aligned on Central European midnight (startDate 23:00 UTC
+        in winter time, 22:00 UTC in summer time), so the date of startDate is the
+        previous day. The midpoint of the validity window lands inside the business
+        day whatever the offset, also on the 23- and 25-hour days of a DST change.
         """
         return (start + (end - start) / 2).date()
 

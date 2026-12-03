@@ -1,9 +1,13 @@
 from typing import Any, Dict
 from models import Card
-from datetime import timedelta, datetime
+from datetime import timedelta, datetime, timezone
+import pytz
 from rdf_converter import convert_cim_rdf_to_json
 import yaml
 from pathlib import Path
+
+# The CSA business day is the Central European day (pytz, like handlers.py).
+BUSINESS_TIME_ZONE = pytz.timezone("Europe/Berlin")
 
 
 # Load card configuration from YAML file
@@ -28,6 +32,67 @@ class CardFactory:
 
         if card_type == "ras":
             self._builders[card_type].apply_target_tso_routing(card)
+        elif card_type == "sar":
+            self._builders[card_type].apply_feed_result(card)
+            self._builders[card_type].apply_feed_tags(card)
+
+
+def _as_list(value: Any) -> list:
+    """Converted NC data holds one object or a list of them."""
+
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def _is_violation(result: dict) -> bool:
+    return str(result.get("isViolation")).lower() == "true"
+
+
+def _has_value(result: dict, key: str) -> bool:
+    return result.get(key) not in (None, "")
+
+
+def _current_violations(results: list) -> list:
+    """Current (loading) violations. Voltage results stay in the card but are
+    not counted in the summary or the severity, which report current violations only."""
+
+    return [result for result in results if _is_violation(result) and _has_value(result, "valueA")]
+
+
+def sar_result_text(results: list) -> str:
+    """Describe a SAR result's current violations in one feed line.
+
+    '10 violations · max 185% · Latvia 8, Lithuania 2', or 'No violations'.
+    The maximum is the highest loading among them.
+    """
+
+    violations = _current_violations(results)
+    if not violations:
+        return "No violations"
+
+    parts = [f"{len(violations)} violation{'s' if len(violations) != 1 else ''}"]
+
+    loadings = []
+    for result in violations:
+        try:
+            loadings.append(float(result.get("value")))
+        except (TypeError, ValueError):
+            pass
+    if loadings:
+        parts.append(f"max {round(max(loadings))}%")
+
+    areas: Dict[str, int] = {}
+    for result in violations:
+        area = str(result.get("AreaName") or "").strip() or "Unknown area"
+        areas[area] = areas.get(area, 0) + 1
+    parts.append(", ".join(
+        f"{area} {count}"
+        for area, count in sorted(areas.items(), key=lambda item: (-item[1], item[0]))
+    ))
+
+    return " · ".join(parts)
+
 
 class SarProfileCardBuilder:
     def __init__(self):
@@ -50,6 +115,48 @@ class SarProfileCardBuilder:
         card = Card(**config["sar"], **card_fields, data=converted)
 
         return card
+
+    @staticmethod
+    def apply_feed_result(card: Card) -> None:
+        """Put the SAR result in the card summary and set the severity from it.
+
+        The feed shows the summary only under the selected card; it is also
+        searched by the feed search box and shown in Archives and Logging. The
+        severity colour is the part every feed card and the timeline show.
+        Runs after enrichment (the area names come from it) and after the
+        feed period parameters are set, so it adds to them. The severity
+        follows the result, as set in cards.yaml (sar_severity).
+        """
+
+        results = _as_list(card.data.get("ContingencyPowerFlowResult"))
+        card.summary = {
+            **card.summary,
+            "parameters": {
+                **card.summary.get("parameters", {}),
+                "result": sar_result_text(results),
+            },
+        }
+        # Same rule as the feed text: current violations only.
+        has_violations = bool(_current_violations(results))
+        card.severity = config["sar_severity"][
+            "with_violations" if has_violations else "without_violations"
+        ]
+
+    @staticmethod
+    def apply_feed_tags(card: Card) -> None:
+        """Tag a SAR card with its run and business day: ["SAR 1D-00", "2026-12-01"].
+
+        The feed groups cards whose tags are identical (feed.enableGroupedCards),
+        so the hourly cards of one run and day show as one entry. Archives and
+        Logging filter on the run tag (archive/logging.filters.tags.list in the
+        web-ui configuration). The day is the Central European date of the hour.
+        Runs after the feed parameters, which hold the run.
+        """
+
+        parameters = card.title.get("parameters", {})
+        run = f"SAR {parameters.get('timeHorizon')}-{parameters.get('runId')}"
+        start = card.startDate if card.startDate.tzinfo else card.startDate.replace(tzinfo=timezone.utc)
+        card.tags = [run, start.astimezone(BUSINESS_TIME_ZONE).date().isoformat()]
 
 class RasProfileCardBuilder:
     def __init__(self):

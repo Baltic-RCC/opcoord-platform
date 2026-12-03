@@ -47,8 +47,8 @@ most "why does the card look like this" questions.
    violations.
 3. [`handlers.py`](reference/card_publicator/handlers.md) sets the
    `timeHorizon`/`runId` parameters on `title` and `start`/`end`/`zone` on
-   `summary`, applies RAS routing,
-   and posts the card.
+   `summary`, adds the SAR result (`result` parameter and severity),
+   applies RAS routing, and posts the card.
 
 **2. Render time**, in the OpFab UI, on every display:
 

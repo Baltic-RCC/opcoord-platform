@@ -64,7 +64,7 @@ def _add_feed_process_parameters(card: object, headers: dict) -> None:
 
     Every bundle uses the same feed pattern, with the fixed parts written in
     its i18n.json:
-      title:   {task} | {process} | {card_type} | {{timeHorizon}} - {{runId}}
+      title:   {task} | {process} | {card_type} | {{timeHorizon}}-{{runId}}
       summary: {{start}} - {{end}} {{zone}}
     """
 

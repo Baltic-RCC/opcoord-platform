@@ -6,10 +6,18 @@ sar:
   state: "sar"
   severity: "INFORMATION"
   title: {"key": "crosa.title"}
-  summary: {"key": "crosa.summary"}
+  # crosa.resultSummary puts the result before the period ("13 violations ·
+  # max 185% · Latvia 10, ... | period"). It needs bundle version 2 with that
+  # key; crosa.summary (period only) stays for older cards.
+  summary: {"key": "crosa.resultSummary"}
   # SAR results go to the RCC and every Baltic TSO (Elering, Litgrid, AST),
   # so manual proposal cards can find them as the answering TSO.
   entityRecipients: ["38X-BALTIC-RSC-H", "10X1001A1001A39W", "10X1001A1001A55Y", "10X1001A1001B54W"]
+
+# Feed severity of a SAR card, from its result (replaces sar.severity).
+sar_severity:
+  with_violations: "INFORMATION"
+  without_violations: "COMPLIANT"
 
 ras:
   processVersion: "2"
