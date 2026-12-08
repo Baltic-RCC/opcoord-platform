@@ -48,7 +48,7 @@ Every worker has a `WorkerSettings` class without a prefix, plus a
 | Variable | Default |
 |---|---|
 | `RMQ_QUEUE_IN` | `opcoord.cards.publish` |
-| `PUBLICATOR_CARDS_INDEX` | `dev-opcoord-cards` |
+| `PUBLICATOR_CARDS_INDEX` | `opcoord-cards` |
 | `PUBLICATOR_ENABLE_S3_CONTENT_STORAGE` | `true` |
 | `PUBLICATOR_S3_BUCKET_NAME` | `analyses` |
 | `PUBLICATOR_ENRICHMENT_STRICT` | `false` |
@@ -64,8 +64,12 @@ Every worker has a `WorkerSettings` class without a prefix, plus a
 | Variable | Default |
 |---|---|
 | `RMQ_QUEUE_IN` | `opcoord.cards.retrieve.elastic-storage` |
-| `RETRIEVER_CARDS_INDEX` | `dev-opcoord-cards` |
+| `RETRIEVER_CARDS_INDEX` | `opcoord-cards` |
 | `RETRIEVER_DEBUG` | `false` |
+| `RETRIEVER_ACK_PROCESSES` | `[]` (processes whose acknowledgements are tracked, as JSON, for example `'["process_a", "process_b"]'`; empty: all processes) |
+| `RETRIEVER_AUTO_ACK` | `false` (acknowledge the previous day's cards automatically; needs the `OPFAB_` settings) |
+| `RETRIEVER_AUTO_ACK_TIMEZONE` | `UTC` (time zone of the "previous day") |
+| `RETRIEVER_AUTO_ACK_INTERVAL_MINUTES` | `60` |
 
 ### Business data exchange (`EXCHANGE_`)
 
