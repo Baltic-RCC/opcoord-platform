@@ -51,11 +51,21 @@ runs these steps:
    (for example `ID` and `08`); `summary.parameters` get `start`, `end` and
    `zone`, the business period in Central European time (for example
    `2026-10-13 10:30`, `2026-10-13 11:30`, `CEST`). Every bundle's `i18n.json`
-   uses the same pattern: title `{task} | {process} | {card type} | {{timeHorizon}} - {{runId}}`
-   (e.g. `CSA | CROSA | SAR | ID - 08`), summary `{{start}} - {{end}} {{zone}}`.
-4. **Routing (RAS only).** Recipients, `entitiesAllowedToRespond` and
+   uses the same pattern: title `{task} | {process} | {card type} | {{timeHorizon}}-{{runId}}`
+   (e.g. `CSA | CROSA | SAR | ID-08`), summary `{{start}} - {{end}} {{zone}}`.
+4. **Result in the summary (SAR only).** `summary.parameters.result` gets the current
+   (loading) violations in one line, for example
+   `10 violations · max 185% · Latvia 8, Lithuania 2` or `No violations`.
+   Voltage violations are not counted there; they stay in the card data. SAR cards use the summary key `crosa.resultSummary`,
+   `{{result}} | {{start}} - {{end}} {{zone}}`. The severity follows the
+   result, as set in `sar_severity` in `cards.yaml` (`INFORMATION` with violations,
+   `COMPLIANT` without). SAR cards are tagged with their run and Central
+   European business day, for example `["SAR 1D-00", "2026-12-01"]`: the feed
+   groups cards with identical tags (`feed.enableGroupedCards`), and Archives
+   and Logging filter on the run tag.
+5. **Routing (RAS only).** Recipients, `entitiesAllowedToRespond` and
    `entitiesRequiredToRespond` are set to the remedial action's operating TSO.
-5. **Publish.** The card is posted to OpFab, then archived as
+6. **Publish.** The card is posted to OpFab, then archived as
    `opcoord/cards/<card id>.json` in the `PUBLICATOR_S3_BUCKET_NAME` bucket.
 
 ## Local test harness
