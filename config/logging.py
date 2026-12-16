@@ -19,7 +19,7 @@ class Logging(BaseSettings):
     enqueue: bool = False
     catch: bool = False
     elastic_handler: bool = True
-    elastic_index: str = "dev-opcoord-logs"
+    elastic_index: str = "opcoord-logs"
 
 
 if __name__ == "__main__":
