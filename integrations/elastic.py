@@ -54,8 +54,7 @@ class Elastic:
         json_message["@timestamp"] = iso_timestamp
 
         # Create server url with relevant index pattern
-        _index = f"{index}-{datetime.datetime.today():%Y%m}"
-        url = f"{server}/{_index}/_doc"
+        url = f"{server}/{index}/_doc"
 
         if id:
             url = url + f"/{id}"
@@ -136,8 +135,7 @@ class Elastic:
         # Adding timestamp value to messages
         json_message_list = [{**element, '@timestamp': iso_timestamp} for element in json_message_list]
 
-        # Define server url with relevant index pattern (monthly indication is added)
-        index = f"{index}-{datetime.datetime.today():%Y%m}"
+        # Define server url with relevant index pattern
         url = f"{server}/{index}/_bulk"
 
         if id_from_metadata:
