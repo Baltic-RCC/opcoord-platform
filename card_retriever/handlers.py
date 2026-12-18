@@ -29,15 +29,16 @@ class RootRetrievingHandler:
         # Convert light card to json
         card_json = json.loads(message)
 
-        if card_json.get("type") in ACK_EVENTS:
-            updated = self.acks.on_ack(card_json)
-            logger.info(f"{card_json['type']} of card {card_json.get('cardId')} by {card_json.get('entitiesAcks')}, "
-                        f"card documents updated: {updated}")
-            return message, properties
+        # if card_json.get("type") in ACK_EVENTS:
+        #     updated = self.acks.on_ack(card_json)
+        #     logger.info(f"{card_json['type']} of card {card_json.get('cardId')} by {card_json.get('entitiesAcks')}, "
+        #                 f"card documents updated: {updated}")
+        #     return message, properties
 
         # Publish to Elasticsearch
         response = self.elastic.send_to_elastic(index=conf.retriever.cards_index,
-                                                json_message=self.acks.on_card(card_json),
+                                                json_message=card_json,
+                                                # json_message=self.acks.on_card(card_json),
                                                 id=card_json.get("cardId"))
 
         logger.success(f"Message handling completed successfully")
