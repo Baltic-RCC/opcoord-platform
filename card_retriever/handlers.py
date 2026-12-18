@@ -36,10 +36,13 @@ class RootRetrievingHandler:
         #     return message, properties
 
         # Publish to Elasticsearch
+        _id = card_json.get("cardId")
+        if card_json.get("type") in ACK_EVENTS:
+            _id = f"{_id}_{card_json.get('entitiesAcks')}"
         response = self.elastic.send_to_elastic(index=conf.retriever.cards_index,
                                                 json_message=card_json,
                                                 # json_message=self.acks.on_card(card_json),
-                                                id=card_json.get("cardId"))
+                                                id=_id)
 
         logger.success(f"Message handling completed successfully")
 
