@@ -63,8 +63,9 @@ runs these steps:
    European business day, for example `["SAR 1D-00", "2026-12-01"]`: the feed
    groups cards with identical tags (`feed.enableGroupedCards`), and Archives
    and Logging filter on the run tag.
-5. **Routing (RAS only).** Recipients, `entitiesAllowedToRespond` and
-   `entitiesRequiredToRespond` are set to the remedial action's operating TSO.
+5. **Routing (RAS only).** `entityRecipients` are set to the publisher and the
+   remedial action's operating TSO; `entitiesAllowedToRespond` and
+   `entitiesRequiredToRespond` to that TSO alone.
 6. **Publish.** The card is posted to OpFab, then archived as
    `opcoord/cards/<card id>.json` in the `PUBLICATOR_S3_BUCKET_NAME` bucket.
 
