@@ -92,7 +92,7 @@ most "why does the card look like this" questions.
 
 | Profile | `process` / `state` | Recipients | Severity | Dates |
 |---|---|---|---|---|
-| SAR | `crosa` / `sar` | `entityRecipients`: the RCC and the three Baltic TSOs | `INFORMATION` with current violations, `COMPLIANT` without | `startDate` from the `scenario-time` header, `endDate` one hour later |
+| SAR | `crosa` / `sar` | `entityRecipients`: the RCC and the three Baltic TSOs | `INFORMATION` with current violations, `COMPLIANT` without | `startDate`/`endDate`: the hour around the `scenario-time` header, 23:00 to 23:59 for 23:30, because OpFab counts midnight in both days |
 | RAS | `ra_coordination` / `proposed` | `entityRecipients`: the publisher and the TSO operating the remedial action, which must respond | `ACTION` | `startDate`/`endDate` from the schedule's `FullModel` |
 
 Both profiles use `processVersion` `2` and publisher type `ENTITY`. SAR cards

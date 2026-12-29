@@ -37,6 +37,18 @@ class CardFactory:
             self._builders[card_type].apply_feed_tags(card)
 
 
+def sar_period(scenario_time: datetime) -> tuple[datetime, datetime]:
+    """The hour a SAR result is for, shown as 23:00 - 23:59 for scenario 23:30.
+
+    CROSA names an hour by its middle. OpFab counts midnight in both days, so a
+    card ending at 24:00 shows up in the next day too: the period ends a minute
+    before the next hour.
+    """
+
+    hour = scenario_time.replace(minute=0, second=0, microsecond=0)
+    return hour, hour + timedelta(minutes=59)
+
+
 def _as_list(value: Any) -> list:
     """Converted NC data holds one object or a list of them."""
 
@@ -106,10 +118,11 @@ class SarProfileCardBuilder:
             key_mode="local",
         )
 
-        # Add end date field to 1 hours granularity for SAR profile
+        # The incoming startDate is the scenario time, the middle of the hour
         if "startDate" in card_fields:
-            end_date = datetime.fromisoformat(card_fields["startDate"]) + timedelta(hours=1)
-            card_fields["endDate"] = end_date
+            card_fields["startDate"], card_fields["endDate"] = sar_period(
+                datetime.fromisoformat(card_fields["startDate"])
+            )
 
         # Build card using config and converted data
         card = Card(**config["sar"], **card_fields, data=converted)
