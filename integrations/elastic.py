@@ -173,9 +173,9 @@ class Elastic:
         return self.client.update(index=index, id=id, body={'doc': body})
 
     def get_docs_by_query(self, index: str, query: dict, size: int | None = None, return_df: bool = True,
-                          sort: list | None = None):
+                          sort: list | None = None, collapse: dict | None = None):
 
-        response = self.client.search(index=index, query=query, size=size, sort=sort)
+        response = self.client.search(index=index, query=query, size=size, sort=sort, collapse=collapse)
         if self.debug:
             logger.info(f"Returned total {response['hits']['total']['value']} document")
         response = response['hits']['hits']

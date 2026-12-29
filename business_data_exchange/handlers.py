@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import copy
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta, date
 from typing import Any, Dict, List
 
+import pytz
 from loguru import logger
 
 from integrations.elastic import Elastic
@@ -33,6 +35,9 @@ Workflow (see Baltic-RCC/opcoord-platform#24):
 # Business data resources are named <dataset>_<YYYY-MM-DD>, the date suffix
 # is what the retention policy is applied against.
 RESOURCE_DATE_PATTERN = re.compile(r"_(\d{4}-\d{2}-\d{2})$")
+
+# The CSA business day is the Central European day (as in card_publicator).
+BUSINESS_TIME_ZONE = pytz.timezone("Europe/Berlin")
 
 
 def extract_verdicts(doc: Dict[str, Any], paths: List[str]) -> List[tuple]:
@@ -72,6 +77,8 @@ def describe_element(doc: Dict[str, Any], node: Dict[str, Any], status: str) -> 
         "element": node.get("name"),
         "equipment": node.get("Equipment") or node.get("ConductingEquipment"),
         "status": status,
+        # Only for hourly profiles; empty means the status holds for the whole day
+        "failedHours": node.get("FailedHours", []),
     }
 
 
@@ -112,27 +119,13 @@ class BusinessDataExchangeHandler:
         Same overlap query as the already working CSA solution used by the
         card_publicator enrichment (CardDataEnricher._query_csa_indices).
         """
-        query = {
-            "bool": {
-                "must": [
-                    {"range": {"FullModel.startDate": {"lte": period_end.isoformat(), "format": "strict_date_optional_time"}}},
-                    {"range": {"FullModel.endDate": {"gte": period_start.isoformat(), "format": "strict_date_optional_time"}}},
-                ]
-            }
-        }
-        logger.info(f"Querying {index} for period {period_start.isoformat()} - {period_end.isoformat()}")
-        hits = self.elastic.get_docs_by_query(index=index,
-                                              query=query,
-                                              size=conf.exchange.query_size,
-                                              return_df=False)
-        docs = [hit.get("_source", {}) for hit in hits if isinstance(hit, dict)]
+        target_day = self.business_day_of(period_start, period_end)
+        docs = self.query_day(index, target_day)
         logger.info(f"Retrieved {len(docs)} documents from {index}")
 
-        # Profiles run from local midnight to local midnight (23:00-23:00 UTC in
-        # winter, 22:00-22:00 UTC in summer), so the overlap query also returns the
-        # neighbouring business day. Keep only the requested one, otherwise the
-        # latest version filter below could pick the wrong day.
-        target_day = self.business_day_of(period_start, period_end)
+        # A profile that is not aligned to the local day can overlap two business
+        # days. Keep only those of the requested one, otherwise the latest version
+        # filter below could pick the wrong day.
         docs = [doc for doc in docs if self.doc_business_day(doc) in (target_day, None)]
         logger.info(f"Kept {len(docs)} documents for business day {target_day.isoformat()}")
 
@@ -140,7 +133,121 @@ class BusinessDataExchangeHandler:
             docs = self.keep_latest_version(docs)
             logger.info(f"Kept {len(docs)} documents after selecting the latest version per publisher")
 
+        docs = self.combine_hourly(docs, conf.exchange.consistency_status_paths.get(self.dataset_of(index), []))
+        logger.info(f"Kept {len(docs)} documents after combining hourly profiles")
+
         return docs
+
+    def query_day(self, index: str, day: date) -> List[Dict[str, Any]]:
+        """Documents valid at any time of a business day, each of them once.
+
+        One query per hour: a day of hourly profiles is about 24 times a daily
+        list, and with a second run of the check it no longer fits in one query.
+        """
+        # The local day: its first hours are still the previous day in UTC
+        day_start, day_end = self.day_window(day)
+        logger.info(f"Querying {index} for period {day_start.isoformat()} - {day_end.isoformat()}")
+        found: Dict[tuple, Dict[str, Any]] = {}
+        hour = day_start
+        while hour < day_end:
+            next_hour = hour + timedelta(hours=1)
+            # Exclusive bounds, so a profile of the hour before or after is not a match
+            query = {
+                "bool": {
+                    "must": [
+                        {"range": {"FullModel.startDate": {"lt": next_hour.isoformat(), "format": "strict_date_optional_time"}}},
+                        {"range": {"FullModel.endDate": {"gt": hour.isoformat(), "format": "strict_date_optional_time"}}},
+                    ]
+                }
+            }
+            hits = self.elastic.get_docs_by_query(index=index,
+                                                  query=query,
+                                                  size=conf.exchange.query_size,
+                                                  return_df=False)
+            if len(hits) >= conf.exchange.query_size:
+                logger.error(f"{index}: query limit of {conf.exchange.query_size} documents reached for "
+                             f"{hour.isoformat()}, the export may be incomplete")
+            # A daily profile is found by every hour's query
+            found.update({(hit["_index"], hit["_id"]): hit["_source"] for hit in hits})
+            hour = next_hour
+        return list(found.values())
+
+    def dataset_of(self, index: str) -> str | None:
+        return next((dataset for dataset, pattern in self.datasets.items() if pattern == index), None)
+
+    def combine_hourly(self, docs: List[Dict[str, Any]], paths: List[str]) -> List[Dict[str, Any]]:
+        """One record per element where the consistency check published one profile per hour.
+
+        Documents of publishers without hourly profiles are returned unchanged.
+        """
+        by_publisher: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        for doc in docs:
+            by_publisher[str(doc.get("FullModel.publisher"))].append(doc)
+
+        combined: List[Dict[str, Any]] = []
+        for publisher_docs in by_publisher.values():
+            newest = max(publisher_docs, key=self.created_at)
+            if not self.is_hourly(newest):
+                # Daily profiles only, or a daily list sent after the hourly check
+                combined.extend(doc for doc in publisher_docs if not self.is_hourly(doc))
+                continue
+            elements: Dict[Any, List[Dict[str, Any]]] = defaultdict(list)
+            for doc in self.newest_profile_per_hour([doc for doc in publisher_docs if self.is_hourly(doc)]):
+                elements[doc.get("@id")].append(doc)
+            combined.extend(self.combine_element(hours, paths) for hours in elements.values())
+        return combined
+
+    def newest_profile_per_hour(self, docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Drop the profiles of an earlier run of the hourly check, in order of the hours."""
+        newest: Dict[Any, Dict[str, Any]] = {}
+        for doc in docs:
+            hour = doc.get("FullModel.startDate")
+            if hour not in newest or self.created_at(doc) > self.created_at(newest[hour]):
+                newest[hour] = doc
+        kept = [doc for doc in docs
+                if doc.get("FullModel.identifier") == newest[doc.get("FullModel.startDate")].get("FullModel.identifier")]
+        return sorted(kept, key=lambda doc: doc["FullModel.startDate"])
+
+    def combine_element(self, hours: List[Dict[str, Any]], paths: List[str]) -> Dict[str, Any]:
+        """One element's hourly documents as one: a status that fails in any hour is the status of the day.
+
+        FailedHours is written next to each failing status. HoursChecked lists the
+        hours the element was checked for.
+        """
+        passing = {status.lower() for status in conf.exchange.validated_statuses}
+        labels = [self.as_utc(doc["FullModel.startDate"]).astimezone(BUSINESS_TIME_ZONE).strftime("%H:%M") for doc in hours]
+        record = copy.deepcopy(hours[0])
+        record["FullModel.endDate"] = hours[-1]["FullModel.endDate"]
+        record["HoursChecked"] = labels
+
+        for path in paths:
+            leaf = path.split(".")[-1]
+            failures: Dict[Any, List[tuple]] = defaultdict(list)
+            for label, doc in zip(labels, hours):
+                for status, node in extract_verdicts(doc, [path]):
+                    if status not in passing:
+                        failures[node.get("@id")].append((label, node[leaf]))
+            for _, node in extract_verdicts(record, [path]):
+                failed = failures.get(node.get("@id"))
+                if failed:
+                    node[leaf] = failed[0][1]
+                    node["FailedHours"] = [label for label, _ in failed]
+        return record
+
+    def created_at(self, doc: Dict[str, Any]) -> datetime:
+        """Creation time of a profile; an unreadable one counts as the oldest."""
+        try:
+            created = self.as_utc(doc.get("FullModel.created"))
+        except ValueError:
+            created = None
+        return created or datetime.min.replace(tzinfo=UTC)
+
+    @staticmethod
+    def day_window(day: date) -> tuple[datetime, datetime]:
+        """Start and end of a business day, 23 or 25 hours apart on a DST change."""
+        start, end = (BUSINESS_TIME_ZONE.localize(datetime(d.year, d.month, d.day)).astimezone(UTC)
+                      for d in (day, day + timedelta(days=1)))
+        return start, end
 
     @staticmethod
     def keep_latest_version(docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -221,11 +328,12 @@ class BusinessDataExchangeHandler:
         in winter time, 22:00 UTC in summer time), so the date of startDate is the
         previous day. The midpoint of the validity window lands inside the business
         day whatever the offset, also on the 23- and 25-hour days of a DST change.
+        It is read in local time: the first hours of the day are the previous day in UTC.
         """
-        return (start + (end - start) / 2).date()
+        return (start + (end - start) / 2).astimezone(BUSINESS_TIME_ZONE).date()
 
-    def doc_business_day(self, doc: Dict[str, Any]) -> date | None:
-        """Business day of one profile, or None when its validity window is unreadable."""
+    def validity_window(self, doc: Dict[str, Any]) -> tuple[datetime, datetime] | None:
+        """Start and end of one profile, or None when its validity window is unreadable."""
         try:
             start = self.as_utc(doc.get("FullModel.startDate"))
             end = self.as_utc(doc.get("FullModel.endDate"))
@@ -233,7 +341,17 @@ class BusinessDataExchangeHandler:
             return None
         if start is None or end is None:
             return None
-        return self.business_day_of(start, end)
+        return start, end
+
+    def doc_business_day(self, doc: Dict[str, Any]) -> date | None:
+        """Business day of one profile, or None when its validity window is unreadable."""
+        window = self.validity_window(doc)
+        return self.business_day_of(*window) if window else None
+
+    def is_hourly(self, doc: Dict[str, Any]) -> bool:
+        """True for a profile covering one hour or less; an unreadable window counts as daily."""
+        window = self.validity_window(doc)
+        return window is not None and window[1] - window[0] <= timedelta(hours=1)
 
     def find_last_submission(self, index: str, publisher: str, before: datetime):
         """Validity window of this TSO's most recent submission before `before`.
@@ -337,6 +455,8 @@ class BusinessDataExchangeHandler:
                 "validated": self.is_validated(docs, statuses, without_verdict),
                 "consistencyStatuses": dict(statuses),
                 "recordsWithoutVerdict": without_verdict,
+                # Hourly profiles only: how many hours the check covered, per publisher
+                "hoursChecked": self.hours_checked(docs),
                 # What exactly drops out of the calculation, so the card can name it
                 # instead of only saying "not validated".
                 "failedElementCount": len(failed),
@@ -351,6 +471,14 @@ class BusinessDataExchangeHandler:
             },
             "records": records,
         }
+
+    @staticmethod
+    def hours_checked(docs: List[Dict[str, Any]]) -> Dict[str, int]:
+        hours: Dict[str, set] = defaultdict(set)
+        for doc in docs:
+            if "HoursChecked" in doc:
+                hours[str(doc.get("FullModel.publisher"))].update(doc["HoursChecked"])
+        return {publisher: len(checked) for publisher, checked in hours.items()}
 
     @staticmethod
     def is_validated(docs, statuses: Counter, without_verdict: int) -> bool:

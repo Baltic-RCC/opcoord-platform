@@ -43,6 +43,10 @@ runs these steps:
     | `csa-remedial-actions*` | `RemedialActionName`, `RemedialActionKind`, `RemedialActionOperatorEIC`/`Name` |
     | `csa-branch-results-*` | RAS only: `violations`, the loading violations for the schedule's contingency |
 
+    Contingencies and remedial actions are loaded once per element, from its
+    newest file in the period: with hourly input files, a full day would
+    otherwise exceed the query limit.
+
     With `PUBLICATOR_ENRICHMENT_STRICT=true`, a missing reference field raises
     and the message is rejected. Otherwise the field is left out, a warning
     is logged, and the card is still published.
