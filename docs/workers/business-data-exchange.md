@@ -17,11 +17,15 @@ check and before the day-ahead (1D) CROSA run.
 runs these steps:
 
 1. **Query.** For each dataset, fetch the documents whose `FullModel` validity
-   period overlaps the target business day (the UTC day `EXCHANGE_TARGET_DAY_OFFSET`
-   days after today, tomorrow by default).
+   period overlaps the target business day (the Central European day
+   `EXCHANGE_TARGET_DAY_OFFSET` days after today, tomorrow by default).
+   The day is queried hour by hour, so `EXCHANGE_QUERY_SIZE` limits the
+   documents of one hour, not of the day.
    With `EXCHANGE_LATEST_VERSION_ONLY`, only the highest version per publisher
    is kept, because the consistency check re-publishes each profile under a
-   higher version.
+   higher version. When the check publishes one profile per hour, the hours are
+   combined into one record per element, see
+   [Hourly profiles](#hourly-profiles).
 2. **Fallback.** For each TSO in `EXCHANGE_EXPECTED_PUBLISHERS` that sent nothing
    for that day, reuse its most recent earlier submission. Submissions older
    than `EXCHANGE_FALLBACK_STALE_AFTER_DAYS` are still used but flagged as stale.
@@ -39,6 +43,21 @@ runs these steps:
    in the network model, so it does not count as passing.
 6. **Upload.** Post each envelope to the OpFab `businessconfig/businessdata`
    API. Empty datasets are skipped unless `EXCHANGE_UPLOAD_EMPTY_DATASETS=true`.
+
+## Hourly profiles
+
+The consistency check can publish one profile per hour instead of one per day.
+The export keeps one record per element:
+
+- An element gets a failing status, such as `missing`, when any hour has one.
+  `FailedHours` next to the status lists those hours as local start times, for
+  example `["15:00"]`. The envelope repeats them per failed element as `failedHours`.
+- When an hour was published more than once, the newest profile counts.
+- When a publisher has both daily and hourly profiles of the same version, the
+  kind of the newest profile is kept, so a corrected daily list replaces the
+  hourly results.
+- `hoursChecked` in the envelope metadata gives the number of hours per
+  publisher. Hours without a profile do not change `validated`.
 
 ## Where the consistency verdict sits
 

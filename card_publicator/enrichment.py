@@ -332,7 +332,11 @@ class CardDataEnricher:
         query_period_start: datetime,
         query_period_end: datetime,
     ) -> list[dict[str, Any]]:
-        """Load CSA documents whose FullModel interval overlaps the period."""
+        """Load the newest document of each CSA element valid in the period.
+
+        Consistency checked files are hourly: over a full day each element has a
+        document per hour, more in total than one query returns.
+        """
 
         query = {
             "bool": {
@@ -366,6 +370,8 @@ class CardDataEnricher:
             query=query,
             size=5000,
             return_df=False,
+            sort=[{"FullModel.created": "desc"}],
+            collapse={"field": "mRID.keyword"},
         )
         docs = self._extract_source_docs(hits)
         self._log_query_result(index, len(docs))

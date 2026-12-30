@@ -76,8 +76,9 @@ def _add_feed_process_parameters(card: object, headers: dict) -> None:
     time_horizon = str(headers.get("time-horizon") or "").upper() or generated_time_horizon.upper()
     run_id = str(headers.get("run-id") or "") or generated_run_id
 
-    start = _to_feed_time(full_model.get("startDate") or full_model.get("scenarioTime"))
-    end = _to_feed_time(full_model.get("endDate") or getattr(card, "endDate", None))
+    # The card's own period, so the text always matches the feed and the timeline
+    start = _to_feed_time(card.startDate)
+    end = _to_feed_time(card.endDate)
     # CET or CEST, taken from the start (a period crossing the DST change
     # keeps the zone of its start).
     zone = (start or end).tzname() if (start or end) else "CET"

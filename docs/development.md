@@ -43,7 +43,7 @@ GitHub Actions workflows build and push both:
 | Workflow | Builds |
 |---|---|
 | `ci-base-image.yml` | `opcoord-base` |
-| `ci-dev.yml` | The three worker images, tagged `dev-<yyyymmddHHMM>` and `latest` on pushes to `main`, and with the version on `v*` tags |
+| `ci-dev.yml` | The three worker images, tagged `snap-<yyyymmddHHMM>` and `latest` on pushes to `main`, and with the version on `v*` tags |
 
 ## Documentation
 

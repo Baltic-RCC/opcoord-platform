@@ -15,7 +15,7 @@ The message body is the NC RDF/XML document. These AMQP headers are read:
 | Header | Required | Used for |
 |---|---|---|
 | `message-type` | yes | Profile selection: `SAR` or `RAS` (case-insensitive) |
-| `scenario-time` | yes | Card `startDate` (SAR) |
+| `scenario-time` | yes | SAR: the card period, the hour around this time (`startDate` 23:00, `endDate` 23:59 for 23:30) |
 | `message-id` | no | Part of `processInstanceId`; generated when missing |
 | `time-horizon` | no | `processInstanceId` and the feed title `timeHorizon` parameter |
 | `run-id` | no | `processInstanceId` and the feed title `runId` parameter |
@@ -43,14 +43,18 @@ runs these steps:
     | `csa-remedial-actions*` | `RemedialActionName`, `RemedialActionKind`, `RemedialActionOperatorEIC`/`Name` |
     | `csa-branch-results-*` | RAS only: `violations`, the loading violations for the schedule's contingency |
 
+    Contingencies and remedial actions are loaded once per element, from its
+    newest file in the period: with hourly input files, a full day would
+    otherwise exceed the query limit.
+
     With `PUBLICATOR_ENRICHMENT_STRICT=true`, a missing reference field raises
     and the message is rejected. Otherwise the field is left out, a warning
     is logged, and the card is still published.
 
 3. **Feed parameters.** `title.parameters` get `timeHorizon` and `runId`
    (for example `ID` and `08`); `summary.parameters` get `start`, `end` and
-   `zone`, the business period in Central European time (for example
-   `2026-10-13 10:30`, `2026-10-13 11:30`, `CEST`). Every bundle's `i18n.json`
+   `zone`, the card's period in Central European time (for example
+   `2026-10-13 10:00`, `2026-10-13 10:59`, `CEST`). Every bundle's `i18n.json`
    uses the same pattern: title `{task} | {process} | {card type} | {{timeHorizon}}-{{runId}}`
    (e.g. `CSA | CROSA | SAR | ID-08`), summary `{{start}} - {{end}} {{zone}}`.
 4. **Result in the summary (SAR only).** `summary.parameters.result` gets the current
@@ -63,8 +67,9 @@ runs these steps:
    European business day, for example `["SAR 1D-00", "2026-12-01"]`: the feed
    groups cards with identical tags (`feed.enableGroupedCards`), and Archives
    and Logging filter on the run tag.
-5. **Routing (RAS only).** Recipients, `entitiesAllowedToRespond` and
-   `entitiesRequiredToRespond` are set to the remedial action's operating TSO.
+5. **Routing (RAS only).** `entityRecipients` are set to the publisher and the
+   remedial action's operating TSO; `entitiesAllowedToRespond` and
+   `entitiesRequiredToRespond` to that TSO alone.
 6. **Publish.** The card is posted to OpFab, then archived as
    `opcoord/cards/<card id>.json` in the `PUBLICATOR_S3_BUCKET_NAME` bucket.
 

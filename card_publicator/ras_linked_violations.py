@@ -91,8 +91,8 @@ class RasLinkedViolationEnricher:
                 [
                     self._equals_filter("process", self.sar_process),
                     self._equals_filter("state", self.sar_state),
-                    self._equals_filter(
-                        "startDate", str(int(scenario.timestamp() * 1000))
+                    *self._exact_date_filters(
+                        "startDate", int(scenario.timestamp() * 1000)
                     ),
                 ],
                 size=self.search_size,
@@ -263,6 +263,20 @@ class RasLinkedViolationEnricher:
                 normalized_item["id"] = normalized_item["_id"]
             normalized.append(normalized_item)
         return normalized
+
+    @staticmethod
+    def _exact_date_filters(column: str, epoch_ms: int) -> list[dict[str, Any]]:
+        """Match one instant on a date column.
+
+        OperatorFabric 4.13 compares EQUALS as text, which never matches a date
+        field; GREATERTHAN and LESSTHAN are read as epoch milliseconds.
+        """
+        return [
+            {"columnName": column, "matchType": "GREATERTHAN",
+             "filter": [str(epoch_ms - 1)], "operation": "AND"},
+            {"columnName": column, "matchType": "LESSTHAN",
+             "filter": [str(epoch_ms + 1)], "operation": "AND"},
+        ]
 
     @staticmethod
     def _equals_filter(column: str, value: str) -> dict[str, Any]:
